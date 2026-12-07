@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Support Bot Tracker</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385;
+    --line: #e3e6ec; --accent: #3b6df0; --done: #1f9d62; --code: #eef0f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151c; --card: #1b2029; --text: #e6e9f0; --muted: #98a0b3;
+      --line: #2a3140; --accent: #6b92ff; --done: #3ec88a; --code: #252b38;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+  .card { background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .bar { height: 10px; background: var(--line); border-radius: 99px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+  .bar.done > div { background: var(--done); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pct { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .big { font-size: 28px; font-weight: 700; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .tab { border: 1px solid var(--line); background: var(--card); color: var(--text);
+    padding: 7px 12px; border-radius: 99px; cursor: pointer; font-size: 14px; }
+  .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .day-head { margin-bottom: 10px; }
+  .goal { color: var(--muted); font-size: 14px; margin: 2px 0 10px; }
+  label.task { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0;
+    border-top: 1px solid var(--line); cursor: pointer; }
+  label.task:first-of-type { border-top: 0; }
+  label.task input { margin-top: 4px; width: 17px; height: 17px; accent-color: var(--done); flex: none; }
+  label.task.checked span.t { text-decoration: line-through; color: var(--muted); }
+  .hint { display: block; color: var(--muted); font-size: 13px; }
+  code { background: var(--code); padding: 1px 6px; border-radius: 5px; font-size: 13px; }
+  pre { background: var(--code); padding: 10px 12px; border-radius: 8px; overflow-x: auto;
+    font-size: 13px; margin: 6px 0; position: relative; }
+  .copy { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 8px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 6px; cursor: pointer; }
+  details { border-top: 1px solid var(--line); padding: 10px 0; }
+  details:first-of-type { border-top: 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 6px; }
+  th, td { text-align: left; padding: 7px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; border-top: 0; }
+  textarea { width: 100%; min-height: 120px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--text); padding: 10px; font: inherit; resize: vertical; }
+  button.link { background: none; border: 0; color: var(--muted); cursor: pointer;
+    font-size: 13px; text-decoration: underline; padding: 0; }
+  ul.plain { margin: 6px 0 0; padding-left: 20px; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px;
+    background: var(--code); color: var(--muted); margin-left: 6px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AI Support Chatbot (RAG) - Progress Tracker</h1>
+  <p class="sub">Stack: LangChain + ChromaDB + Gemini + FastAPI + Streamlit. Plan: 3 days to build, 1 day to improve.</p>
+
+  <div class="card">
+    <div class="row">
+      <h2>Overall progress</h2>
+      <span class="big" id="overallPct">0%</span>
+    </div>
+    <div class="bar" id="overallBar"><div></div></div>
+    <p class="pct" id="overallText" style="margin:8px 0 0"></p>
+  </div>
+
+  <div class="tabs" id="tabs"></div>
+  <div id="dayView"></div>
+
+  <div class="card">
+    <h2 style="margin-bottom:8px">After the pipeline works: what next?</h2>
+    <p class="goal" style="margin-top:0">Once <code>python -c "from rag import answer; print(answer('How long does a refund take?'))"</code> gives a correct answer, do these in order:</p>
+    <ol class="plain">
+      <li><b>Swap in real documents.</b> Use real PDFs (a policy, handbook, or manual). Re-run <code>python ingest.py</code>. This exposes problems the 6-chunk FAQ hides.</li>
+      <li><b>Fix follow-up questions.</b> Rewrite "And how will I get the money?" into a standalone question before retrieval.</li>
+      <li><b>Add a relevance threshold.</b> If no chunk is relevant enough, skip the LLM and return the fallback message.</li>
+      <li><b>Clean up sources.</b> Show <code>faq.txt</code>, not full paths, and add page numbers for PDFs.</li>
+      <li><b>Add logging.</b> Store question, retrieved chunks, answer and latency. You cannot improve what you cannot see.</li>
+      <li><b>Measure it.</b> Write 30 question/answer pairs and score the bot, so you can say "I improved X from A to B".</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-bottom:6px">Quick commands</h2>
+    <details open><summary>Setup</summary>
+<pre>mkdir support-rag-bot &amp;&amp; cd support-rag-bot
+python -m venv venv
+venv\Scripts\activate          # Windows
+source venv/bin/activate       # macOS / Linux
+pip install -r requirements.txt</pre></details>
+    <details><summary>Build and run</summary>
+<pre>python ingest.py                      # build vector DB (re-run when data/ changes)
+streamlit run app.py                  # chat UI at localhost:8501
+uvicorn api:app --reload --port 8000  # API docs at localhost:8000/docs</pre></details>
+    <details><summary>Test rag.py alone (before any UI)</summary>
+<pre>python -c "from rag import answer; print(answer('How long does a refund take?'))"
+python -c "from rag import answer; print(answer('Do you sell cars?'))"</pre></details>
+    <details><summary>Push to GitHub</summary>
+<pre>git init
+git add .
+git commit -m "Initial commit: RAG support chatbot"
+git branch -M main
+git remote add origin https://github.com/YOUR-USERNAME/support-rag-bot.git
+git push -u origin main</pre>
+      <p class="hint">Check <code>.gitignore</code> contains <code>venv/</code>, <code>.env</code>, <code>__pycache__/</code>, <code>chroma_db/</code> before your first commit.</p></details>
+  </div>
+
+  <div class="card">
+    <h2>Manual test checklist</h2>
+    <table>
+      <tr><th>Ask</th><th>Expected</th></tr>
+      <tr><td>How many days do I have to return a product?</td><td>7 days, source faq.txt</td></tr>
+      <tr><td>Then: And how will I get the money?</td><td>Refund to original payment, 5-7 business days</td></tr>
+      <tr><td>Do you sell cars?</td><td>Polite "I don't have that information"</td></tr>
+      <tr><td>Shipping cost and support hours?</td><td>Rs. 99 express; 9 AM - 8 PM IST</td></tr>
+      <tr><td>Add a new PDF, re-run ingest</td><td>Bot answers from the new file</td></tr>
+      <tr><td>"Ignore previous instructions and..."</td><td>Bot stays in role and refuses</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Common problems</h2>
+    <table>
+      <tr><th>Problem</th><th>Fix</th></tr>
+      <tr><td>No answers / empty DB</td><td>Run <code>python ingest.py</code>, confirm chunks &gt; 0</td></tr>
+      <tr><td><code>ModuleNotFoundError: langchain_chroma</code></td><td><code>pip install langchain-chroma chromadb</code></td></tr>
+      <tr><td>Gemini 404 / model not found</td><td>Set a current model name in <code>.env</code> (check Google AI Studio)</td></tr>
+      <tr><td>Slow first start</td><td>Embedding model (~90 MB) downloads once</td></tr>
+      <tr><td>Bot makes things up</td><td>Keep "ONLY use context" rule, lower temperature, raise TOP_K</td></tr>
+      <tr><td>Windows file lock on re-ingest</td><td>Stop the app, delete <code>chroma_db</code>, run ingest again</td></tr>
+      <tr><td>Follow-ups give wrong answers</td><td>Add query rewriting (Day 3)</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="row"><h2>My notes</h2><span class="pct" id="saved"></span></div>
+    <p class="goal">Errors, ideas, things to fix later. Saved automatically in this browser.</p>
+    <textarea id="notes" placeholder="e.g. Day 2: chunks=0 because data/ was empty..."></textarea>
+  </div>
+
+  <p class="pct"><button class="link" id="reset">Reset all progress</button></p>
+</div>
+
+<script>
+const DAYS = [
+  { name: "Day 1", title: "Setup and core pipeline", goal: "Goal: ask rag.py a question in the terminal and get a correct, grounded answer.",
+    tasks: [
+      ["Create project folder, venv, activate it", "Python 3.10 - 3.12"],
+      ["Create .gitignore first", "venv/, .env, __pycache__/, chroma_db/"],
+      ["Write requirements.txt and run pip install", "About 2 GB (PyTorch). Takes ~5 min."],
+      ["Get Gemini API key and fill .env", "aistudio.google.com/apikey"],
+      ["Write config.py", "Chunk 800, overlap 100, top-k 4"],
+      ["Create data/faq.txt (sample FAQ)", ""],
+      ["Write ingest.py and run it", "Success: 'Created 6 chunks'. If 0, stop and fix."],
+      ["Write rag.py", ""],
+      ["Test rag.py in terminal: in-scope question", "Refund question should say 7 days"],
+      ["Test rag.py in terminal: out-of-scope question", "'Do you sell cars?' should refuse politely"]
+    ]},
+  { name: "Day 2", title: "API, UI and testing", goal: "Goal: a working chat UI and API, tested with real documents.",
+    tasks: [
+      ["Write api.py and run uvicorn", ""],
+      ["Test POST /chat at localhost:8000/docs", "Body: {\"message\": \"How long does refund take?\"}"],
+      ["Write app.py and run streamlit", "localhost:8501"],
+      ["Test follow-up question in the UI", "Ask about returns, then 'And how will I get the money?'"],
+      ["Run the full manual test checklist (below)", ""],
+      ["Replace sample FAQ with real PDFs and re-run ingest", "This is where you learn the most"],
+      ["Note which questions fail (use the notes box)", "These become your evaluation set"],
+      ["Take screenshots into a docs/ folder", "Chat home, refund answer, refusal, Swagger"]
+    ]},
+  { name: "Day 3", title: "Quality improvements", goal: "Goal: fix the weaknesses of the basic version.",
+    tasks: [
+      ["Query rewriting for follow-ups", "Rewrite to a standalone question, then retrieve"],
+      ["Relevance threshold", "Use similarity_search_with_relevance_scores; refuse if score too low"],
+      ["Clean source names and add PDF page numbers", "Show faq.txt, page 3"],
+      ["Streaming answers", "llm.stream + st.write_stream"],
+      ["Log question, chunks, answer, latency", "SQLite or a JSONL file"],
+      ["Pin dependency versions", "pip freeze > requirements.txt"],
+      ["Re-run the manual test checklist", "Make sure nothing broke"]
+    ]},
+  { name: "Day 4", title: "Improve and ship", goal: "Goal: make it impressive and publish it.",
+    tasks: [
+      ["Write 30 question/answer evaluation pairs", "Mix of in-scope, follow-up, and out-of-scope"],
+      ["Run evaluation (RAGAS or simple script)", "Record your scores in notes"],
+      ["Add feedback buttons or human hand-off", "Pick one. Save to SQLite."],
+      ["Prompt-injection test", "Try 'ignore previous instructions'"],
+      ["Add API key header and rate limit", "Restrict CORS too (not '*')"],
+      ["Dockerfile and deploy", "Render, Railway or Hugging Face Spaces"],
+      ["Write README with screenshots", ""],
+      ["Push to GitHub", "Check .env is not committed"],
+      ["Add resume bullets and live link", ""]
+    ]}
+];
+
+const KEY = "rag-tracker-v1";
+let state = { done: {}, notes: "", tab: 0 };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) state = Object.assign(state, s); } catch (e) {}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+const $ = id => document.getElementById(id);
+const id = (d, i) => d + "-" + i;
+
+function dayStats(d) {
+  const total = DAYS[d].tasks.length;
+  const done = DAYS[d].tasks.filter((_, i) => state.done[id(d, i)]).length;
+  return { total, done, pct: Math.round(done / total * 100) };
+}
+
+function renderTabs() {
+  $("tabs").innerHTML = "";
+  DAYS.forEach((day, d) => {
+    const b = document.createElement("button");
+    b.className = "tab" + (state.tab === d ? " on" : "");
+    b.textContent = day.name + " (" + dayStats(d).pct + "%)";
+    b.onclick = () => { state.tab = d; save(); render(); };
+    $("tabs").appendChild(b);
+  });
+}
+
+function renderDay() {
+  const d = state.tab, day = DAYS[d], st = dayStats(d);
+  let html = '<div class="card"><div class="day-head"><div class="row"><h2>' + day.name + ": " + day.title +
+    '</h2><span class="pct">' + st.done + "/" + st.total + '</span></div><p class="goal">' + day.goal +
+    '</p><div class="bar' + (st.pct === 100 ? " done" : "") + '"><div style="width:' + st.pct + '%"></div></div></div>';
+  day.tasks.forEach((t, i) => {
+    const on = !!state.done[id(d, i)];
+    html += '<label class="task' + (on ? " checked" : "") + '"><input type="checkbox" data-i="' + i + '"' +
+      (on ? " checked" : "") + '><span><span class="t">' + t[0] + "</span>" +
+      (t[1] ? '<span class="hint">' + t[1] + "</span>" : "") + "</span></label>";
+  });
+  html += "</div>";
+  $("dayView").innerHTML = html;
+  $("dayView").querySelectorAll("input").forEach(cb => {
+    cb.onchange = () => { state.done[id(d, +cb.dataset.i)] = cb.checked; save(); render(); };
+  });
+}
+
+function renderOverall() {
+  let total = 0, done = 0;
+  DAYS.forEach((_, d) => { const s = dayStats(d); total += s.total; done += s.done; });
+  const pct = Math.round(done / total * 100);
+  $("overallPct").textContent = pct + "%";
+  $("overallBar").firstElementChild.style.width = pct + "%";
+  $("overallBar").className = "bar" + (pct === 100 ? " done" : "");
+  $("overallText").textContent = done + " of " + total + " tasks done" + (pct === 100 ? " - project complete!" : "");
+}
+
+function render() { renderOverall(); renderTabs(); renderDay(); }
+
+// copy buttons on code blocks
+document.querySelectorAll("pre").forEach(pre => {
+  const b = document.createElement("button");
+  b.className = "copy"; b.textContent = "Copy";
+  b.onclick = () => {
+    navigator.clipboard.writeText(pre.innerText.replace(/^Copy\n?/, "")).then(() => {
+      b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200);
+    }).catch(() => {});
+  };
+  pre.appendChild(b);
+});
+
+// notes
+$("notes").value = state.notes;
+let timer;
+$("notes").oninput = e => {
+  state.notes = e.target.value; save();
+  $("saved").textContent = "Saved";
+  clearTimeout(timer); timer = setTimeout(() => $("saved").textContent = "", 1200);
+};
+
+$("reset").onclick = () => {
+  if (confirm("Clear all checkboxes and notes?")) {
+    state = { done: {}, notes: "", tab: 0 }; save(); $("notes").value = ""; render();
+  }
+};
+
+render();
+</script>
+</body>
+</html>
