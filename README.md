@@ -7,7 +7,7 @@ A Retrieval-Augmented Generation (RAG) chatbot built with **LangChain**, **Chrom
 - **Grounded answers with citations:** Prompt rules restrict responses to retrieved policy excerpts (`<context>`) and enforce a consistent refusal message when information is missing.
 - **Prompt-injection protection:** Retrieved context and user questions are isolated inside `<context>` / `<question>` tags and treated as untrusted data.
 - **Follow-up query rewriting:** Multi-turn follow-up questions are rewritten into standalone search queries before vector retrieval.
-- **Relevance-threshold abstention:** Low-scoring queries are rejected before calling Gemini (`RELEVANCE_THRESHOLD`), saving tokens and reducing hallucinations.
+- **Relevance-threshold abstention:** Low-scoring queries are rejected before Gemini generates an answer (`RELEVANCE_THRESHOLD`), saving tokens and reducing hallucinations.
 - **Streaming Streamlit UI:** Token-by-token streaming, starter suggestion pills, compact retrieved-context viewer with similarity scores, and a sidebar **Clear chat** button.
 - **Hardened FastAPI backend:** Request validation, capped per-session history, CORS allowlist, optional `X-API-Key` auth, `DELETE /sessions/{session_id}`, and `db_ready` health reporting.
 - **Observability & evaluation:** Structured JSONL query logging (`logs/queries.jsonl`), a 13-test offline `unittest` suite, and a 20-case evaluation script (`eval.py`).
@@ -18,114 +18,116 @@ A Retrieval-Augmented Generation (RAG) chatbot built with **LangChain**, **Chrom
 
 ```mermaid
 flowchart TB
-    User["Employee / Client"]
+    User(["Employee / Client"])
 
-    subgraph Interfaces["Interfaces"]
-        UI["Streamlit UI (app.py)<br/>Streaming + Context Viewer"]
-        API["FastAPI Backend (api.py)<br/>Validation + CORS + API Key"]
+    subgraph APP["Interfaces"]
+        direction LR
+        UI["Streamlit UI<br/>app.py"]
+        API["FastAPI<br/>api.py"]
     end
 
-    subgraph Core["RAG Core & Config"]
-        Config["config.py<br/>.env + Thresholds"]
-        RAG["rag.py<br/>Lazy Init + Rewrite + Retrieve + Stream"]
-        Logger["query_logger.py<br/>JSONL Append"]
-    end
+    RAG["RAG core<br/>rag.py"]
+    LOG["query_logger.py"]
 
-    subgraph Ingestion["Offline Ingestion"]
-        Data["data/ (.txt, .pdf)"]
-        Ingest["ingest.py<br/>Load + Normalize + Split"]
-    end
-
-    subgraph Storage["Vector Store & Logs"]
-        DB[("ChromaDB (chroma_db/)")]
-        Logs[("logs/queries.jsonl")]
-    end
-
-    subgraph Models["Models"]
-        Emb["HuggingFace Embeddings<br/>all-MiniLM-L6-v2"]
-        LLM["Google Gemini<br/>ChatGoogleGenerativeAI"]
-    end
-
-    subgraph Quality["Testing & Evaluation"]
-        Tests["tests/test_bot.py<br/>13 Offline Unittests"]
-        Eval["eval.py + eval_dataset.json<br/>20 Eval Cases"]
-    end
+    DB[("ChromaDB<br/>chroma_db/")]
+    LOGS[("logs/queries.jsonl")]
+    EMB["all-MiniLM-L6-v2<br/>local embeddings"]
+    LLM{{"Google Gemini"}}
+    ING["ingest.py<br/>offline"]
+    DATA[/"data/<br/>.txt and .pdf"/]
 
     User --> UI
     User --> API
     UI -->|"prepare_answer / stream_reply"| RAG
     API -->|"answer_with_details"| RAG
-    UI --> Logger
-    API --> Logger
-    Logger --> Logs
+    UI --> LOG
+    API --> LOG
+    LOG --> LOGS
 
-    Data --> Ingest
-    Ingest --> Emb
-    Ingest --> DB
+    RAG -->|"embed query"| EMB
+    RAG <-->|"search"| DB
+    RAG <-->|"rewrite and answer"| LLM
 
-    Config -.-> Ingest
-    Config -.-> RAG
-    Config -.-> API
-    Config -.-> Logger
+    DATA --> ING
+    ING -->|"embed chunks"| EMB
+    ING -->|"persist"| DB
 
-    RAG --> Emb
-    RAG --> DB
-    RAG --> LLM
-
-    Eval --> RAG
-    Tests -.->|"mocks DB & LLM"| RAG
-    Tests -.-> API
-    Tests -.-> Ingest
+    classDef core fill:#a7f3d0,stroke:#047857,color:#111
+    classDef store fill:#fde68a,stroke:#b45309,color:#111
+    classDef ext fill:#ddd6fe,stroke:#6d28d9,color:#111
+    class RAG core
+    class DB,LOGS store
+    class LLM ext
 ```
+
+Settings for these components come from `config.py` (loaded from `.env`).
 
 ### Offline Document Ingestion Pipeline
 
 ```mermaid
-flowchart LR
-    Docs["data/*.txt & data/*.pdf"] --> Load["Loaders (PyPDFLoader / TextLoader)"]
-    Load --> Meta["Normalize Metadata<br/>source filename + PDF page_number"]
-    Meta --> Split["RecursiveCharacterTextSplitter<br/>chunk_size=800, overlap=100"]
-    Split --> Guard{"chunks > 0?"}
-    Guard -->|"No"| Abort["Abort (keep existing chroma_db/)"]
-    Guard -->|"Yes"| Clean["Remove old chroma_db/<br/>(catch Windows file lock)"]
-    Clean --> Embed["all-MiniLM-L6-v2 Embeddings"]
-    Embed --> Save[("Persist to chroma_db/")]
+flowchart TD
+    A[/"data/*.txt and data/*.pdf"/] --> B["Load<br/>TextLoader / PyPDFLoader"]
+    B --> C["Normalize metadata<br/>filename and PDF page_number"]
+    C --> D["Split<br/>chunk_size=800, overlap=100"]
+    D --> E{"Any chunks?"}
+    E -->|No| F(["Abort and keep existing chroma_db/"])
+    E -->|Yes| G{"Can old chroma_db/<br/>be removed?"}
+    G -->|"No (file lock)"| H(["Stop with a clear error"])
+    G -->|Yes| I["Embed with all-MiniLM-L6-v2"]
+    I --> J[("Persist to chroma_db/")]
+
+    classDef stop fill:#fecaca,stroke:#b91c1c,color:#111
+    classDef store fill:#fde68a,stroke:#b45309,color:#111
+    class F,H stop
+    class J store
 ```
 
 ### Runtime Query & Streaming Flow
 
 ```mermaid
 sequenceDiagram
-    actor User as Employee / Client
-    participant Entry as app.py / api.py
-    participant RAG as rag.py
-    participant DB as ChromaDB
-    participant LLM as Google Gemini
-    participant Log as query_logger.py
+    autonumber
+    actor U as Employee / Client
+    participant E as app.py / api.py
+    participant R as rag.py
+    participant D as ChromaDB
+    participant G as Gemini
+    participant L as query_logger.py
 
-    User->>Entry: Ask question (+ session history)
-    Entry->>RAG: prepare_answer() or answer_with_details()
+    U->>E: Question
+    E->>R: prepare_answer() or answer_with_details()
 
-    alt Follow-up question with prior user turn
-        RAG->>LLM: rewrite_query(history, question)
-        LLM-->>RAG: Standalone search query
-    else First question
-        RAG->>RAG: Use original question
+    opt Follow-up with a prior user turn
+        R->>G: rewrite_query(history, question)
+        G-->>R: Standalone search query
     end
 
-    RAG->>DB: similarity_search_with_relevance_scores(query, k=TOP_K)
-    DB-->>RAG: Candidate chunks + scores
-    RAG->>RAG: Filter score >= RELEVANCE_THRESHOLD
+    R->>D: Similarity search (k=TOP_K)
+    D-->>R: Chunks and scores
+    R->>R: Keep scores >= RELEVANCE_THRESHOLD
 
-    alt No chunk passes threshold
-        RAG-->>Entry: FALLBACK_ANSWER (refused=true, LLM skipped)
-    else One or more chunks pass
-        RAG->>LLM: invoke() [API] or stream() [UI] with XML-fenced context
-        LLM-->>Entry: Grounded answer + policy section citations
+    alt No chunk passes
+        R-->>E: FALLBACK_ANSWER (refused=true)
+    else At least one chunk passes
+        R->>G: invoke() for API, stream() for UI
+        G-->>R: Grounded answer
+        R-->>E: Answer and sources
     end
 
-    Entry->>Log: log_query() -> logs/queries.jsonl
-    Entry-->>User: Reply + clean sources (+ chunks in UI)
+    E->>L: log_query()
+    E-->>U: Reply and sources (UI also shows chunks)
+```
+
+### Testing & Evaluation Coverage
+
+```mermaid
+flowchart LR
+    T["tests/test_bot.py<br/>13 offline tests, mocked DB and LLM"]
+    V["eval.py<br/>20 cases from eval_dataset.json"]
+    T --> RAG["rag.py"]
+    T --> API["api.py"]
+    T --> ING["ingest.py"]
+    V --> RAG
 ```
 
 ## Project Structure
@@ -174,7 +176,7 @@ sequenceDiagram
 |---|---|---|
 | `GOOGLE_API_KEY` | *(required)* | Google Gemini API key |
 | `GEMINI_MODEL` | `models/gemini-3.5-flash-lite` | Gemini model name |
-| `RELEVANCE_THRESHOLD` | `0.25` | Minimum relevance score required to call the LLM |
+| `RELEVANCE_THRESHOLD` | `0.25` | Minimum relevance score required to generate an answer |
 | `MAX_HISTORY_TURNS` | `6` | Maximum conversation turns retained per session |
 | `ALLOWED_ORIGINS` | `http://localhost:8501,http://127.0.0.1:8501` | Comma-separated CORS origins for `api.py` |
 | `API_KEY` | *(empty)* | Optional `X-API-Key` header required by `api.py` when set |
