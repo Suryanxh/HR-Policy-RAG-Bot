@@ -14,20 +14,118 @@ A Retrieval-Augmented Generation (RAG) chatbot built with **LangChain**, **Chrom
 
 ## Architecture
 
-```text
-Ingestion (offline)
-  data/*.pdf, data/*.txt
-    -> ingest.py (load + normalize filename/page metadata + split 800/100)
-    -> HuggingFace all-MiniLM-L6-v2 embeddings
-    -> chroma_db/
+### High-Level System Architecture
 
-Query flow (runtime)
-  Streamlit (app.py) or FastAPI (api.py)
-    -> rag.py: rewrite_query() [if follow-up]
-    -> ChromaDB similarity_search_with_relevance_scores()
-    -> threshold check (refuse immediately if below RELEVANCE_THRESHOLD)
-    -> Gemini chat model (stream or invoke)
-    -> reply + clean source citations + JSONL log (query_logger.py)
+```mermaid
+flowchart TB
+    User["Employee / Client"]
+
+    subgraph Interfaces["Interfaces"]
+        UI["Streamlit UI (app.py)<br/>Streaming + Context Viewer"]
+        API["FastAPI Backend (api.py)<br/>Validation + CORS + API Key"]
+    end
+
+    subgraph Core["RAG Core & Config"]
+        Config["config.py<br/>.env + Thresholds"]
+        RAG["rag.py<br/>Lazy Init + Rewrite + Retrieve + Stream"]
+        Logger["query_logger.py<br/>JSONL Append"]
+    end
+
+    subgraph Ingestion["Offline Ingestion"]
+        Data["data/ (.txt, .pdf)"]
+        Ingest["ingest.py<br/>Load + Normalize + Split"]
+    end
+
+    subgraph Storage["Vector Store & Logs"]
+        DB[("ChromaDB (chroma_db/)")]
+        Logs[("logs/queries.jsonl")]
+    end
+
+    subgraph Models["Models"]
+        Emb["HuggingFace Embeddings<br/>all-MiniLM-L6-v2"]
+        LLM["Google Gemini<br/>ChatGoogleGenerativeAI"]
+    end
+
+    subgraph Quality["Testing & Evaluation"]
+        Tests["tests/test_bot.py<br/>13 Offline Unittests"]
+        Eval["eval.py + eval_dataset.json<br/>20 Eval Cases"]
+    end
+
+    User --> UI
+    User --> API
+    UI -->|"prepare_answer / stream_reply"| RAG
+    API -->|"answer_with_details"| RAG
+    UI --> Logger
+    API --> Logger
+    Logger --> Logs
+
+    Data --> Ingest
+    Ingest --> Emb
+    Ingest --> DB
+
+    Config -.-> Ingest
+    Config -.-> RAG
+    Config -.-> API
+    Config -.-> Logger
+
+    RAG --> Emb
+    RAG --> DB
+    RAG --> LLM
+
+    Eval --> RAG
+    Tests -.->|"mocks DB & LLM"| RAG
+    Tests -.-> API
+    Tests -.-> Ingest
+```
+
+### Offline Document Ingestion Pipeline
+
+```mermaid
+flowchart LR
+    Docs["data/*.txt & data/*.pdf"] --> Load["Loaders (PyPDFLoader / TextLoader)"]
+    Load --> Meta["Normalize Metadata<br/>source filename + PDF page_number"]
+    Meta --> Split["RecursiveCharacterTextSplitter<br/>chunk_size=800, overlap=100"]
+    Split --> Guard{"chunks > 0?"}
+    Guard -->|"No"| Abort["Abort (keep existing chroma_db/)"]
+    Guard -->|"Yes"| Clean["Remove old chroma_db/<br/>(catch Windows file lock)"]
+    Clean --> Embed["all-MiniLM-L6-v2 Embeddings"]
+    Embed --> Save[("Persist to chroma_db/")]
+```
+
+### Runtime Query & Streaming Flow
+
+```mermaid
+sequenceDiagram
+    actor User as Employee / Client
+    participant Entry as app.py / api.py
+    participant RAG as rag.py
+    participant DB as ChromaDB
+    participant LLM as Google Gemini
+    participant Log as query_logger.py
+
+    User->>Entry: Ask question (+ session history)
+    Entry->>RAG: prepare_answer() or answer_with_details()
+
+    alt Follow-up question with prior user turn
+        RAG->>LLM: rewrite_query(history, question)
+        LLM-->>RAG: Standalone search query
+    else First question
+        RAG->>RAG: Use original question
+    end
+
+    RAG->>DB: similarity_search_with_relevance_scores(query, k=TOP_K)
+    DB-->>RAG: Candidate chunks + scores
+    RAG->>RAG: Filter score >= RELEVANCE_THRESHOLD
+
+    alt No chunk passes threshold
+        RAG-->>Entry: FALLBACK_ANSWER (refused=true, LLM skipped)
+    else One or more chunks pass
+        RAG->>LLM: invoke() [API] or stream() [UI] with XML-fenced context
+        LLM-->>Entry: Grounded answer + policy section citations
+    end
+
+    Entry->>Log: log_query() -> logs/queries.jsonl
+    Entry-->>User: Reply + clean sources (+ chunks in UI)
 ```
 
 ## Project Structure
