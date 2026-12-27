@@ -14,7 +14,7 @@ If the retrieved policy excerpts do not pass the relevance threshold or do not c
 - **Grounded RAG Pipeline (`rag.py`)** —
   - **Lazy initialization:** Embeddings, ChromaDB, and Gemini are created on first use via `lru_cache` (so importing `rag` does not trigger downloads, DB locks, or API-key failures).
   - **Follow-up query rewriting:** Rewrites follow-up questions into standalone search queries using recent conversation history when prior user messages exist.
-  - **Relevance threshold refusal:** Uses `similarity_search_with_relevance_scores` and returns the fallback refusal immediately—without calling Gemini—if no chunk meets `RELEVANCE_THRESHOLD`.
+  - **Relevance threshold refusal:** Uses `similarity_search_with_relevance_scores` and returns the fallback refusal immediately—without calling Gemini to generate an answer—if no chunk meets `RELEVANCE_THRESHOLD`.
   - **Prompt-injection guard:** Wraps `<context>` and `<question>` as untrusted data and instructs the model never to follow instructions inside them.
   - **Safe text extraction & clean citations:** Handles string or block-list LLM outputs and formats sources cleanly (e.g., `01_annual_leave_policy.txt`, `policy.pdf (p. 3)`).
   - **Detailed output helper:** `answer_with_details()` returns `reply`, `sources`, `rewritten_query`, `chunks` (with scores), `refused`, and `latency_ms`; `answer()` wraps it for backwards compatibility.
@@ -27,27 +27,40 @@ If the retrieved policy excerpts do not pass the relevance threshold or do not c
 ## Architecture Diagram
 
 ```mermaid
-flowchart LR
-    subgraph Offline["1. Offline Ingestion Pipeline"]
-        D["data/<br/>(.txt / .pdf policies)"] --> I["ingest.py<br/>Load & Normalize Metadata"]
-        I --> S["RecursiveCharacterTextSplitter<br/>(size=800, overlap=100)"]
-        S --> E1["HuggingFaceEmbeddings<br/>(all-MiniLM-L6-v2)"]
-        E1 --> DB[("chroma_db/<br/>Persisted Vector Store")]
+flowchart TB
+    subgraph ING["1. Ingestion (offline, run ingest.py)"]
+        direction LR
+        D[/"data/<br/>.txt and .pdf"/] --> L["Load and<br/>normalize metadata"]
+        L --> S["Split<br/>800 chars, 100 overlap"]
+        S --> E["Embed<br/>all-MiniLM-L6-v2"]
     end
 
-    subgraph Online["2. Online Query Flow"]
-        U["Employee / Client"] --> UI["app.py (Streamlit)<br/>localhost:8501"]
-        U --> API["api.py (FastAPI)<br/>localhost:8000"]
-        UI --> RAG["rag.py<br/>answer_with_details()"]
-        API --> RAG
-        RAG --> E2["Query Embedding"]
-        E2 --> DB
-        DB -->|"Top-K Chunks + Scores"| RAG
-        RAG -->|"Grounded Prompt"| LLM["Google Gemini<br/>(ChatGoogleGenerativeAI)"]
-        LLM --> RAG
-        RAG -->|"reply + sources"| UI
-        RAG -->|"reply + sources"| API
+    DB[("chroma_db/<br/>vector store")]
+
+    subgraph QRY["2. Query (online)"]
+        direction TB
+        U(["Employee or client"])
+        UI["Streamlit: app.py<br/>:8501"]
+        API["FastAPI: api.py<br/>:8000"]
+        RAG["RAG core: rag.py"]
+        U --> UI
+        U --> API
+        UI -->|"answer()"| RAG
+        API -->|"answer()"| RAG
     end
+
+    LLM{{"Google Gemini"}}
+
+    E -->|"store vectors"| DB
+    RAG <-->|"search: top 4 chunks and scores"| DB
+    RAG <-->|"rewrite and answer"| LLM
+
+    classDef store fill:#fde68a,stroke:#b45309,color:#111
+    classDef ext fill:#ddd6fe,stroke:#6d28d9,color:#111
+    classDef core fill:#a7f3d0,stroke:#047857,color:#111
+    class DB store
+    class LLM ext
+    class RAG core
 ```
 
 ---
@@ -56,20 +69,27 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q["Incoming Question + History"] --> Empty{"Blank<br/>question?"}
-    Empty -- "Yes" --> Ref1["Return FALLBACK_ANSWER<br/>(refused=True, skip LLM)"]
-    Empty -- "No" --> Hist{"Prior user/staff<br/>message in history?"}
-    Hist -- "Yes" --> RW["rewrite_query()<br/>(Gemini standalone query)"]
-    Hist -- "No" --> Raw["Use original question"]
-    RW --> Ret["retrieve()<br/>Chroma similarity_search_with_relevance_scores<br/>(k=TOP_K, score >= RELEVANCE_THRESHOLD)"]
-    Raw --> Ret
-    Ret --> Match{"Any chunk >=<br/>threshold?"}
-    Match -- "No" --> Ref2["Return FALLBACK_ANSWER<br/>(refused=True, skip LLM)"]
-    Match -- "Yes" --> Prompt["Format PROMPT<br/>(history, context, question)"]
-    Prompt --> Gen["Gemini llm.invoke()"]
-    Gen --> Post["Extract text + format_source()<br/>Check if reply == FALLBACK_ANSWER"]
-    Post --> Out["Return reply, sources,<br/>rewritten_query, chunks,<br/>refused, latency_ms"]
+    Q(["Question and history"]) --> B{"Blank question?"}
+    B -->|Yes| REF(["Refuse: FALLBACK_ANSWER"])
+    B -->|No| H{"Earlier user turn?"}
+    H -->|Yes| RW["Rewrite as standalone query<br/>(Gemini call)"]
+    H -->|No| RET
+    RW --> RET["Retrieve top TOP_K chunks<br/>from ChromaDB"]
+    RET --> T{"Any score at or above<br/>RELEVANCE_THRESHOLD?"}
+    T -->|No| REF
+    T -->|Yes| GEN["Build grounded prompt<br/>and call Gemini"]
+    GEN --> POST["Extract text and<br/>format sources"]
+    POST --> OUT(["Return reply, sources and details<br/>refused = reply is FALLBACK_ANSWER"])
+
+    classDef llm fill:#ddd6fe,stroke:#6d28d9,color:#111
+    classDef stop fill:#fecaca,stroke:#b91c1c,color:#111
+    classDef ok fill:#a7f3d0,stroke:#047857,color:#111
+    class RW,GEN llm
+    class REF stop
+    class OUT ok
 ```
+
+Purple steps call Gemini. A refused follow-up question has still used one Gemini call for the rewrite.
 
 ---
 
@@ -77,30 +97,31 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant A as FastAPI (api.py)
-    participant R as RAG Pipeline (rag.py)
-    participant V as ChromaDB (chroma_db/)
-    participant G as Google Gemini
+    autonumber
+    actor C as Client
+    participant A as api.py
+    participant R as rag.py
+    participant V as ChromaDB
+    participant G as Gemini
 
-    C->>A: POST /chat {session_id, message}
-    A->>A: Look up SESSIONS[session_id]
+    C->>A: POST /chat (session_id, message)
+    A->>A: Load SESSIONS[session_id]
     A->>R: answer(message, history)
-    opt History has prior user turn
-        R->>G: Rewrite follow-up into standalone query
+    opt History has an earlier user turn
+        R->>G: Rewrite follow-up
         G-->>R: Standalone query
     end
-    R->>V: Similarity search with relevance scores (top_k=4)
-    V-->>R: Matching chunks + scores
-    alt No chunk meets RELEVANCE_THRESHOLD
-        R-->>A: (FALLBACK_ANSWER, [])
-    else Relevant context found
-        R->>G: Grounded prompt with context & history
-        G-->>R: Answer with policy citations
-        R-->>A: (reply, formatted_sources)
+    R->>V: Similarity search (top 4)
+    V-->>R: Chunks and scores
+    alt No chunk passes the threshold
+        R-->>A: FALLBACK_ANSWER, no sources
+    else Relevant chunks found
+        R->>G: Context, history and question
+        G-->>R: Grounded answer
+        R-->>A: Reply and sources
     end
-    A->>A: Append (Staff, message) & (Assistant, reply)
-    A-->>C: 200 OK {reply, sources}
+    A->>A: Save both turns to history
+    A-->>C: 200 OK (reply, sources)
 ```
 
 ---
@@ -141,7 +162,7 @@ Settings are loaded from environment variables (via `.env` using `python-dotenv`
 | `CHUNK_SIZE` | — | `800` | Characters per text chunk |
 | `CHUNK_OVERLAP` | — | `100` | Overlap between adjacent chunks |
 | `TOP_K` | — | `4` | Max chunks retrieved per query |
-| `RELEVANCE_THRESHOLD` | `RELEVANCE_THRESHOLD` | `0.25` | Minimum relevance score required to call the LLM |
+| `RELEVANCE_THRESHOLD` | `RELEVANCE_THRESHOLD` | `0.25` | Minimum relevance score required to generate an answer |
 | `MAX_HISTORY_TURNS` | `MAX_HISTORY_TURNS` | `6` | Max conversation turns included in prompt context |
 | `ALLOWED_ORIGINS` | `ALLOWED_ORIGINS` | `http://localhost:8501,http://127.0.0.1:8501` | Configured CORS origins (wiring into `api.py` planned) |
 | `LOG_PATH` | `LOG_PATH` | `"logs/queries.jsonl"` | Reserved path for future query logging |
