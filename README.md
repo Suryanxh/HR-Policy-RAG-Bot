@@ -1,275 +1,134 @@
-# Kestrel Nova HR Policy Assistant (RAG Chatbot)
+# Kestrel Nova Ltd — HR Policy RAG Assistant
 
-A **Retrieval-Augmented Generation (RAG)** assistant that answers employee questions strictly from official **Kestrel Nova Ltd** HR policy documents using **LangChain**, **ChromaDB**, **HuggingFace Sentence Transformers**, **Google Gemini**, **FastAPI**, and **Streamlit**.
+A Retrieval-Augmented Generation (RAG) chatbot built with **LangChain**, **ChromaDB**, **HuggingFace Sentence Transformers**, **Google Gemini**, **FastAPI**, and **Streamlit**. It answers employee questions strictly from indexed Kestrel Nova Ltd policy documents and cites the supporting source files and policy sections.
 
-If the retrieved policy excerpts do not pass the relevance threshold or do not contain enough evidence, the assistant refuses instead of hallucinating:
+## Features
 
-> `"The policy documents do not contain information about this."`
+- **Grounded answers with citations:** Prompt rules restrict responses to retrieved policy excerpts (`<context>`) and enforce a consistent refusal message when information is missing.
+- **Prompt-injection protection:** Retrieved context and user questions are isolated inside `<context>` / `<question>` tags and treated as untrusted data.
+- **Follow-up query rewriting:** Multi-turn follow-up questions are rewritten into standalone search queries before vector retrieval.
+- **Relevance-threshold abstention:** Low-scoring queries are rejected before calling Gemini (`RELEVANCE_THRESHOLD`), saving tokens and reducing hallucinations.
+- **Streaming Streamlit UI:** Token-by-token streaming, starter suggestion pills, compact retrieved-context viewer with similarity scores, and a sidebar **Clear chat** button.
+- **Hardened FastAPI backend:** Request validation, capped per-session history, CORS allowlist, optional `X-API-Key` auth, `DELETE /sessions/{session_id}`, and `db_ready` health reporting.
+- **Observability & evaluation:** Structured JSONL query logging (`logs/queries.jsonl`), a 13-test offline `unittest` suite, and a 20-case evaluation script (`eval.py`).
 
----
+## Architecture
 
-## What It Does
+```text
+Ingestion (offline)
+  data/*.pdf, data/*.txt
+    -> ingest.py (load + normalize filename/page metadata + split 800/100)
+    -> HuggingFace all-MiniLM-L6-v2 embeddings
+    -> chroma_db/
 
-- **Document Ingestion (`ingest.py`)** — Loads `.pdf` and `.txt` files from `data/`, splits them into overlapping chunks with section-friendly separators, normalizes `source` metadata to filenames (plus 1-based `page_number` for PDFs), guards against empty inputs before overwriting the DB, and saves embeddings to `chroma_db/`.
-- **Grounded RAG Pipeline (`rag.py`)** —
-  - **Lazy initialization:** Embeddings, ChromaDB, and Gemini are created on first use via `lru_cache` (so importing `rag` does not trigger downloads, DB locks, or API-key failures).
-  - **Follow-up query rewriting:** Rewrites follow-up questions into standalone search queries using recent conversation history when prior user messages exist.
-  - **Relevance threshold refusal:** Uses `similarity_search_with_relevance_scores` and returns the fallback refusal immediately—without calling Gemini to generate an answer—if no chunk meets `RELEVANCE_THRESHOLD`.
-  - **Prompt-injection guard:** Wraps `<context>` and `<question>` as untrusted data and instructs the model never to follow instructions inside them.
-  - **Safe text extraction & clean citations:** Handles string or block-list LLM outputs and formats sources cleanly (e.g., `01_annual_leave_policy.txt`, `policy.pdf (p. 3)`).
-  - **Detailed output helper:** `answer_with_details()` returns `reply`, `sources`, `rewritten_query`, `chunks` (with scores), `refused`, and `latency_ms`; `answer()` wraps it for backwards compatibility.
-- **Two Interfaces** —
-  - **Streamlit Chat UI (`app.py`)** — Interactive chat interface calling `rag.answer()` directly and displaying cited sources under replies.
-  - **FastAPI REST API (`api.py`)** — `GET /` health check and `POST /chat` endpoint with in-memory per-session conversation history.
-
----
-
-## Architecture Diagram
-
-```mermaid
-flowchart TB
-    subgraph ING["1. Ingestion (offline, run ingest.py)"]
-        direction LR
-        D[/"data/<br/>.txt and .pdf"/] --> L["Load and<br/>normalize metadata"]
-        L --> S["Split<br/>800 chars, 100 overlap"]
-        S --> E["Embed<br/>all-MiniLM-L6-v2"]
-    end
-
-    DB[("chroma_db/<br/>vector store")]
-
-    subgraph QRY["2. Query (online)"]
-        direction TB
-        U(["Employee or client"])
-        UI["Streamlit: app.py<br/>:8501"]
-        API["FastAPI: api.py<br/>:8000"]
-        RAG["RAG core: rag.py"]
-        U --> UI
-        U --> API
-        UI -->|"answer()"| RAG
-        API -->|"answer()"| RAG
-    end
-
-    LLM{{"Google Gemini"}}
-
-    E -->|"store vectors"| DB
-    RAG <-->|"search: top 4 chunks and scores"| DB
-    RAG <-->|"rewrite and answer"| LLM
-
-    classDef store fill:#fde68a,stroke:#b45309,color:#111
-    classDef ext fill:#ddd6fe,stroke:#6d28d9,color:#111
-    classDef core fill:#a7f3d0,stroke:#047857,color:#111
-    class DB store
-    class LLM ext
-    class RAG core
+Query flow (runtime)
+  Streamlit (app.py) or FastAPI (api.py)
+    -> rag.py: rewrite_query() [if follow-up]
+    -> ChromaDB similarity_search_with_relevance_scores()
+    -> threshold check (refuse immediately if below RELEVANCE_THRESHOLD)
+    -> Gemini chat model (stream or invoke)
+    -> reply + clean source citations + JSONL log (query_logger.py)
 ```
-
----
-
-## Query Pipeline (`rag.py`)
-
-```mermaid
-flowchart TD
-    Q(["Question and history"]) --> B{"Blank question?"}
-    B -->|Yes| REF(["Refuse: FALLBACK_ANSWER"])
-    B -->|No| H{"Earlier user turn?"}
-    H -->|Yes| RW["Rewrite as standalone query<br/>(Gemini call)"]
-    H -->|No| RET
-    RW --> RET["Retrieve top TOP_K chunks<br/>from ChromaDB"]
-    RET --> T{"Any score at or above<br/>RELEVANCE_THRESHOLD?"}
-    T -->|No| REF
-    T -->|Yes| GEN["Build grounded prompt<br/>and call Gemini"]
-    GEN --> POST["Extract text and<br/>format sources"]
-    POST --> OUT(["Return reply, sources and details<br/>refused = reply is FALLBACK_ANSWER"])
-
-    classDef llm fill:#ddd6fe,stroke:#6d28d9,color:#111
-    classDef stop fill:#fecaca,stroke:#b91c1c,color:#111
-    classDef ok fill:#a7f3d0,stroke:#047857,color:#111
-    class RW,GEN llm
-    class REF stop
-    class OUT ok
-```
-
-Purple steps call Gemini. A refused follow-up question has still used one Gemini call for the rewrite.
-
----
-
-## Multi-Turn API Flow (`api.py`)
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor C as Client
-    participant A as api.py
-    participant R as rag.py
-    participant V as ChromaDB
-    participant G as Gemini
-
-    C->>A: POST /chat (session_id, message)
-    A->>A: Load SESSIONS[session_id]
-    A->>R: answer(message, history)
-    opt History has an earlier user turn
-        R->>G: Rewrite follow-up
-        G-->>R: Standalone query
-    end
-    R->>V: Similarity search (top 4)
-    V-->>R: Chunks and scores
-    alt No chunk passes the threshold
-        R-->>A: FALLBACK_ANSWER, no sources
-    else Relevant chunks found
-        R->>G: Context, history and question
-        G-->>R: Grounded answer
-        R-->>A: Reply and sources
-    end
-    A->>A: Save both turns to history
-    A-->>C: 200 OK (reply, sources)
-```
-
----
 
 ## Project Structure
 
 ```text
-HR-Policy-RAG-Bot/
-├── config.py                  # Central config, env vars, validate_config()
-├── ingest.py                  # Document loader, splitter, metadata normalizer & Chroma builder
-├── rag.py                     # Core RAG pipeline (lazy init, rewriting, threshold, prompting)
-├── api.py                     # FastAPI REST API (GET /, POST /chat, in-memory SESSIONS)
-├── app.py                     # Streamlit chat UI (calls rag.answer() directly)
-├── requirements.txt           # Python dependencies
-├── data/                      # Indexed knowledge base documents
-│   ├── 01_annual_leave_policy.txt   # Policy HR-01 (v3.2) — entitlement, requests, carryover, exit
-│   └── 02_sick_leave_policy.txt     # Policy HR-02 (v2.0) — entitlement, reporting, medical cert
-├── chroma_db/                 # Persisted ChromaDB vector store (gitignored)
-├── docs/                      # Reference docs (not indexed by ingest.py)
-├── support-bot-tracker.html   # Standalone local build progress tracker
-├── .env                       # Local secrets (gitignored — never commit)
-└── .gitignore
+.
+├── api.py                 # FastAPI REST API
+├── app.py                 # Streamlit chat UI (streaming)
+├── config.py              # Environment-driven configuration & validation
+├── ingest.py              # Document ingestion into ChromaDB
+├── rag.py                 # Lazy-loaded RAG pipeline, rewriting & streaming helpers
+├── query_logger.py        # Structured JSONL query logger
+├── eval.py                # Offline retrieval & end-to-end evaluation runner
+├── eval_dataset.json      # 20 Kestrel Nova HR evaluation cases
+├── data/                  # Indexed policy documents (.txt / .pdf)
+│   ├── 01_annual_leave_policy.txt
+│   └── 02_sick_leave_policy.txt
+├── docs/                  # Non-indexed reference files & progress tracker
+├── tests/
+│   └── test_bot.py        # Offline unittest suite (13 tests)
+├── .env.example           # Environment variable template
+└── requirements.txt       # Pinned Python dependencies
 ```
 
----
+## Setup
 
-## Configuration (`config.py`)
+1. **Create and activate a virtual environment** (Python 3.10–3.12 recommended):
+   ```powershell
+   python -m venv venv
+   venv\Scripts\activate
+   ```
+   *(macOS/Linux: `source venv/bin/activate`)*
 
-Settings are loaded from environment variables (via `.env` using `python-dotenv`):
+2. **Install dependencies:**
+   ```powershell
+   pip install -r requirements.txt
+   ```
 
-| Variable / Constant | Env Var | Default | Purpose |
-|---|---|---|---|
-| `DATA_DIR` | — | `"data"` | Source directory scanned by `ingest.py` |
-| `DB_DIR` | — | `"chroma_db"` | Persisted ChromaDB directory |
-| `EMBED_MODEL` | — | `"sentence-transformers/all-MiniLM-L6-v2"` | Local embedding model |
-| `LLM_MODEL` | `GEMINI_MODEL` | `"models/gemini-3.5-flash-lite"` | Gemini chat model |
-| `GOOGLE_API_KEY` | `GOOGLE_API_KEY` | `None` (required for LLM) | Google AI Studio API key |
-| `CHUNK_SIZE` | — | `800` | Characters per text chunk |
-| `CHUNK_OVERLAP` | — | `100` | Overlap between adjacent chunks |
-| `TOP_K` | — | `4` | Max chunks retrieved per query |
-| `RELEVANCE_THRESHOLD` | `RELEVANCE_THRESHOLD` | `0.25` | Minimum relevance score required to generate an answer |
-| `MAX_HISTORY_TURNS` | `MAX_HISTORY_TURNS` | `6` | Max conversation turns included in prompt context |
-| `ALLOWED_ORIGINS` | `ALLOWED_ORIGINS` | `http://localhost:8501,http://127.0.0.1:8501` | Configured CORS origins (wiring into `api.py` planned) |
-| `LOG_PATH` | `LOG_PATH` | `"logs/queries.jsonl"` | Reserved path for future query logging |
+3. **Configure environment variables:**
+   ```powershell
+   copy .env.example .env
+   ```
+   Set `GOOGLE_API_KEY` in `.env` (get one from Google AI Studio).
 
----
+| Variable | Default | Description |
+|---|---|---|
+| `GOOGLE_API_KEY` | *(required)* | Google Gemini API key |
+| `GEMINI_MODEL` | `models/gemini-3.5-flash-lite` | Gemini model name |
+| `RELEVANCE_THRESHOLD` | `0.25` | Minimum relevance score required to call the LLM |
+| `MAX_HISTORY_TURNS` | `6` | Maximum conversation turns retained per session |
+| `ALLOWED_ORIGINS` | `http://localhost:8501,http://127.0.0.1:8501` | Comma-separated CORS origins for `api.py` |
+| `API_KEY` | *(empty)* | Optional `X-API-Key` header required by `api.py` when set |
+| `LOG_PATH` | `logs/queries.jsonl` | Path for structured query logs |
 
-## Getting Started
+## Usage
 
-### 1. Set up the environment
-
-```powershell
-python -m venv venv
-.\venv\Scripts\activate      # Windows
-# source venv/bin/activate   # macOS / Linux
-pip install -r requirements.txt
-```
-
-### 2. Configure `.env`
-
-Create a `.env` file in the project root:
-
-```env
-GOOGLE_API_KEY=your_google_ai_studio_api_key
-GEMINI_MODEL=models/gemini-3.5-flash-lite
-RELEVANCE_THRESHOLD=0.25
-MAX_HISTORY_TURNS=6
-```
-
-### 3. Build the vector database
-
-Place your `.txt` or `.pdf` policy files inside `data/`, then run:
-
+### 1. Build (or rebuild) the vector database
+Stop any running Streamlit or FastAPI process first (Windows locks ChromaDB files), then run:
 ```powershell
 python ingest.py
 ```
 
-> **Windows note:** If Streamlit or FastAPI is running, stop it before re-running `ingest.py` to avoid `WinError 32` file locks on `chroma_db/`.
-
-### 4. Run the Streamlit Chat UI
-
+### 2. Run the Streamlit chat UI
 ```powershell
 streamlit run app.py
 ```
-
 Opens at `http://localhost:8501`.
 
-### 5. Run the FastAPI Server
-
+### 3. Run the FastAPI backend
 ```powershell
 uvicorn api:app --reload --port 8000
 ```
+Interactive API docs are available at `http://localhost:8000/docs`.
 
-Interactive Swagger docs open at `http://localhost:8000/docs`.
+Endpoints:
+- `GET /` — health check (`status`, `db_ready`, `api_key_required`)
+- `POST /chat` — body: `{"session_id": "user-1", "message": "How many sick days do I get?"}`
+- `DELETE /sessions/{session_id}` — clears conversation history for a session
 
----
+If `API_KEY` is set in `.env`, pass `-H "X-API-Key: <your-key>"` on `POST /chat` and `DELETE /sessions/{id}`.
 
-## API Usage
+## Testing & Evaluation
 
-### Health Check
-
-```http
-GET /
+Run the offline unit test suite (no API key or network needed):
+```powershell
+python -m unittest discover -s tests -v
 ```
 
-```json
-{"status": "running"}
+Run offline retrieval & threshold evaluation:
+```powershell
+python eval.py --retrieval-only
 ```
 
-### Chat
-
-```http
-POST /chat
-Content-Type: application/json
-
-{
-  "session_id": "emp-101",
-  "message": "How many days of annual leave do full-time staff get?"
-}
+Run full end-to-end evaluation against Gemini and save a JSON report:
+```powershell
+python eval.py --output eval_report.json
 ```
 
-```json
-{
-  "reply": "Full-time employees receive 20 working days of paid annual leave per calendar year after completing probation (Policy HR-01, Section 3).",
-  "sources": ["01_annual_leave_policy.txt"]
-}
-```
+## Notes & Known Limitations
 
-### Direct Python Usage
-
-```python
-from rag import answer, answer_with_details
-
-reply, sources = answer("When do I need a medical certificate for sick leave?")
-details = answer_with_details("And how many paid sick days do I get?")
-```
-
----
-
-## Roadmap (Planned Next Steps)
-
-- Harden `api.py`: request validation, restrict CORS using `config.ALLOWED_ORIGINS`, cap/reset session history (`DELETE /sessions/{session_id}`), error handling, optional `X-API-Key`, and DB readiness check.
-- Polish `app.py`: sidebar **Clear chat** button, retrieved-context expander (snippets + scores + rewritten query), and error display.
-- Add JSONL query logging (`config.LOG_PATH`), unit tests (`tests/`), and an evaluation script (`eval.py`) with accuracy/refusal/latency metrics.
-- Add `.env.example`, pin dependency versions in `requirements.txt`, and expand `data/` with additional Kestrel Nova HR policies.
-
----
-
-## License
-
-This repository is intended as a portfolio/educational RAG project. Review and secure authentication, CORS, and data handling before deploying in production.
+- **Single-process session state:** `api.py` stores chat history in memory (`SESSIONS`), capped to `MAX_HISTORY_TURNS` turns. For multi-worker deployments, back sessions with Redis or SQLite.
+- **Re-ingestion lock on Windows:** `ingest.py` refuses to proceed if `data/` yields 0 chunks and reports a clear error if ChromaDB files are held open by a running server.
+- **`langchain-community` deprecation warning:** `PyPDFLoader` and `TextLoader` currently come from `langchain-community` (0.4.2), which emits a sunset warning on import.
+- **Direct UI mode:** `app.py` calls `rag.py` directly for simplicity and native streaming; `api.py` exposes the same core pipeline over HTTP for external clients.

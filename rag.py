@@ -132,19 +132,19 @@ def retrieve(query: str, k: int | None = None, threshold: float | None = None, d
     return passed
 
 
-def answer_with_details(question: str, history=None, db=None, llm=None) -> dict:
-    start = time.perf_counter()
+def prepare_answer(question: str, history=None, db=None, llm=None) -> dict:
+    """Rewrite query if needed and retrieve passing chunks for answering or streaming."""
     history = history or []
     clean_question = question.strip()
 
     if not clean_question:
         return {
-            "reply": FALLBACK_ANSWER,
-            "sources": [],
+            "question": "",
             "rewritten_query": "",
+            "matched": [],
             "chunks": [],
-            "refused": True,
-            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+            "sources": [],
+            "prompt": None,
         }
 
     search_query = rewrite_query(clean_question, history, llm=llm)
@@ -152,21 +152,17 @@ def answer_with_details(question: str, history=None, db=None, llm=None) -> dict:
 
     if not matched:
         return {
-            "reply": FALLBACK_ANSWER,
-            "sources": [],
+            "question": clean_question,
             "rewritten_query": search_query,
+            "matched": [],
             "chunks": [],
-            "refused": True,
-            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+            "sources": [],
+            "prompt": None,
         }
 
-    active_llm = llm or get_llm()
     context = "\n\n".join(doc.page_content for doc, _ in matched)
     hist = _format_history(history)
-    response = active_llm.invoke(
-        PROMPT.format(history=hist, context=context, question=clean_question)
-    )
-    reply = _extract_text(response.content).strip()
+    prompt = PROMPT.format(history=hist, context=context, question=clean_question)
     sources = sorted({format_source(doc.metadata) for doc, _ in matched})
     chunks = [
         {
@@ -176,13 +172,52 @@ def answer_with_details(question: str, history=None, db=None, llm=None) -> dict:
         }
         for doc, score in matched
     ]
+    return {
+        "question": clean_question,
+        "rewritten_query": search_query,
+        "matched": matched,
+        "chunks": chunks,
+        "sources": sources,
+        "prompt": prompt,
+    }
+
+
+def stream_reply(prepared: dict, llm=None):
+    """Yield text chunks for a prepared RAG prompt, or FALLBACK_ANSWER when ungrounded."""
+    if not prepared.get("prompt"):
+        yield FALLBACK_ANSWER
+        return
+    active_llm = llm or get_llm()
+    for chunk in active_llm.stream(prepared["prompt"]):
+        text = _extract_text(chunk.content)
+        if text:
+            yield text
+
+
+def answer_with_details(question: str, history=None, db=None, llm=None) -> dict:
+    start = time.perf_counter()
+    prepared = prepare_answer(question, history=history, db=db, llm=llm)
+
+    if not prepared["prompt"]:
+        return {
+            "reply": FALLBACK_ANSWER,
+            "sources": [],
+            "rewritten_query": prepared["rewritten_query"],
+            "chunks": [],
+            "refused": True,
+            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+        }
+
+    active_llm = llm or get_llm()
+    response = active_llm.invoke(prepared["prompt"])
+    reply = _extract_text(response.content).strip()
     refused = reply.rstrip(".") == FALLBACK_ANSWER.rstrip(".")
 
     return {
         "reply": reply,
-        "sources": [] if refused else sources,
-        "rewritten_query": search_query,
-        "chunks": chunks,
+        "sources": [] if refused else prepared["sources"],
+        "rewritten_query": prepared["rewritten_query"],
+        "chunks": prepared["chunks"],
         "refused": refused,
         "latency_ms": round((time.perf_counter() - start) * 1000, 1),
     }

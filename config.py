@@ -17,6 +17,7 @@ MAX_HISTORY_TURNS = int(os.getenv("MAX_HISTORY_TURNS", "6"))
 ALLOWED_ORIGINS = [
     o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:8501,http://127.0.0.1:8501").split(",") if o.strip()
 ]
+API_KEY = os.getenv("API_KEY", "").strip()
 LOG_PATH = os.getenv("LOG_PATH", "logs/queries.jsonl")
 
 def validate_config(require_api_key: bool = True) -> None:
