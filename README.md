@@ -10,7 +10,7 @@ A Retrieval-Augmented Generation (RAG) chatbot built with **LangChain**, **Chrom
 - **Relevance-threshold abstention:** Low-scoring queries are rejected before Gemini generates an answer (`RELEVANCE_THRESHOLD`), saving tokens and reducing hallucinations.
 - **Streaming Streamlit UI:** Token-by-token streaming, starter suggestion pills, compact retrieved-context viewer with similarity scores, and a sidebar **Clear chat** button.
 - **Hardened FastAPI backend:** Request validation, capped per-session history, CORS allowlist, optional `X-API-Key` auth, `DELETE /sessions/{session_id}`, and `db_ready` health reporting.
-- **Observability & evaluation:** Structured JSONL query logging (`logs/queries.jsonl`), a 13-test offline `unittest` suite, and a 20-case evaluation script (`eval.py`).
+- **Observability & evaluation:** Structured JSONL query logging (`logs/queries.jsonl`), a 13-test offline `unittest` suite, and a 25-case evaluation script (`eval.py`).
 
 ## Architecture
 
@@ -123,7 +123,7 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     T["tests/test_bot.py<br/>13 offline tests, mocked DB and LLM"]
-    V["eval.py<br/>20 cases from eval_dataset.json"]
+    V["eval.py<br/>25 cases from eval_dataset.json"]
     T --> RAG["rag.py"]
     T --> API["api.py"]
     T --> ING["ingest.py"]
@@ -141,10 +141,12 @@ flowchart LR
 ├── rag.py                 # Lazy-loaded RAG pipeline, rewriting & streaming helpers
 ├── query_logger.py        # Structured JSONL query logger
 ├── eval.py                # Offline retrieval & end-to-end evaluation runner
-├── eval_dataset.json      # 20 Kestrel Nova HR evaluation cases
+├── eval_dataset.json      # 25 Kestrel Nova policy evaluation cases
 ├── data/                  # Indexed policy documents (.txt / .pdf)
 │   ├── 01_annual_leave_policy.txt
-│   └── 02_sick_leave_policy.txt
+│   ├── 02_sick_leave_policy.txt
+│   ├── 03_remote_hybrid_work_policy.txt
+│   └── 04_business_travel_policy.txt
 ├── docs/                  # Non-indexed reference files & progress tracker
 ├── tests/
 │   └── test_bot.py        # Offline unittest suite (13 tests)

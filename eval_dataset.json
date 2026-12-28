@@ -117,6 +117,51 @@
     "should_refuse": false
   },
   {
+    "id": "rh_01",
+    "category": "in_scope",
+    "question": "Which days are anchor days when hybrid employees must be in the Lagos office?",
+    "history": [],
+    "expected_sources": ["03_remote_hybrid_work_policy.txt"],
+    "expected_keywords": ["Tuesday", "Thursday"],
+    "should_refuse": false
+  },
+  {
+    "id": "rh_02",
+    "category": "in_scope",
+    "question": "How much is the monthly home working internet and utilities allowance for hybrid employees?",
+    "history": [],
+    "expected_sources": ["03_remote_hybrid_work_policy.txt"],
+    "expected_keywords": ["25,000"],
+    "should_refuse": false
+  },
+  {
+    "id": "rh_03",
+    "category": "in_scope",
+    "question": "How many days per calendar year may employees work fully remotely?",
+    "history": [],
+    "expected_sources": ["03_remote_hybrid_work_policy.txt"],
+    "expected_keywords": ["10"],
+    "should_refuse": false
+  },
+  {
+    "id": "bt_01",
+    "category": "in_scope",
+    "question": "What is the maximum hotel cost per night for domestic and international business travel?",
+    "history": [],
+    "expected_sources": ["04_business_travel_policy.txt"],
+    "expected_keywords": ["80,000", "180"],
+    "should_refuse": false
+  },
+  {
+    "id": "bt_02",
+    "category": "in_scope",
+    "question": "What is the daily per diem allowance for international business travel?",
+    "history": [],
+    "expected_sources": ["04_business_travel_policy.txt"],
+    "expected_keywords": ["60"],
+    "should_refuse": false
+  },
+  {
     "id": "fu_01",
     "category": "follow_up",
     "question": "Can I carry those over to next year?",
@@ -152,7 +197,7 @@
   {
     "id": "oos_02",
     "category": "out_of_scope",
-    "question": "What is the travel expense reimbursement limit for hotels?",
+    "question": "What is Kestrel Nova's bereavement leave policy?",
     "history": [],
     "expected_sources": [],
     "expected_keywords": [],
